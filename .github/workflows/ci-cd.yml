@@ -129,7 +129,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Nom d'image en minuscules (exigé par Docker, même si le compte GitHub a des majuscules)
         run: echo "IMAGE_PREFIX=${IMAGE_PREFIX,,}" >> "$GITHUB_ENV"
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       - name: Build
         run: |
           if [ "${{ matrix.image }}" = "frontend" ]; then
