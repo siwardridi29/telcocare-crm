@@ -221,7 +221,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Nom d'image en minuscules (exigé par Docker, même si le compte GitHub a des majuscules)
         run: echo "IMAGE_PREFIX=${IMAGE_PREFIX,,}" >> "$GITHUB_ENV"
-      - uses: azure/setup-kubectl@v4
+      - uses: azure/setup-kubectl@v5
       - name: Accès au cluster (compte de service ci-deployer, droits limités au namespace)
         run: |
           mkdir -p ~/.kube && echo "${{ secrets.KUBECONFIG_B64 }}" | base64 -d > ~/.kube/config
