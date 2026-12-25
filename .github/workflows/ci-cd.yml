@@ -163,7 +163,7 @@ jobs:
           image-ref: ${{ env.IMAGE_PREFIX }}-${{ matrix.image }}:${{ github.sha }}
           format: cyclonedx
           output: sbom-${{ matrix.image }}.cdx.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: {name: "sbom-${{ matrix.image }}", path: "sbom-${{ matrix.image }}.cdx.json"}
       - name: Push (branche main uniquement)
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
@@ -204,7 +204,7 @@ jobs:
         run: |
           docker run --rm --network host -v "$PWD:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable \
             zap-api-scan.py -t http://localhost:8080/api/complaint/openapi.json -f openapi -r zap-api.html -I
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with: {name: zap-reports, path: "zap-*.html"}
       - if: always()
