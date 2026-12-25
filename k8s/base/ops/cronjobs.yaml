@@ -1,0 +1,158 @@
+# Opérations planifiées (PDF §4) : chaque tâche a un responsable, une fenêtre, des logs et une gestion d'erreur.
+# ------------------------------------------------------------------ Contrôle des SLA (toutes les 5 min)
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: sla-check
+  labels: {owner: equipe-support}
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 120
+      template:
+        metadata:
+          labels: {role: crm-job}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext: {runAsNonRoot: true, runAsUser: 100, seccompProfile: {type: RuntimeDefault}}
+          containers:
+            - name: sla-check
+              image: curlimages/curl:8.11.1
+              command: ["sh", "-c"]
+              args:
+                - >-
+                  set -e;
+                  echo "{\"job\":\"sla-check\",\"status\":\"start\",\"at\":\"$(date -u +%FT%TZ)\"}";
+                  out=$(curl -fsS --retry 3 --retry-delay 5 -X POST http://complaint-service:8000/internal/jobs/sla-check);
+                  echo "{\"job\":\"sla-check\",\"status\":\"ok\",\"result\":$out}"
+              resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {cpu: 100m, memory: 32Mi}}
+              securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+---
+# ------------------------------------------------------------------ Scan AIOps (toutes les 5 min)
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: aiops-scan
+  labels: {owner: equipe-exploitation}
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 180
+      template:
+        metadata:
+          labels: {role: crm-job}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext: {runAsNonRoot: true, runAsUser: 100, seccompProfile: {type: RuntimeDefault}}
+          containers:
+            - name: scan
+              image: curlimages/curl:8.11.1
+              command: ["sh", "-c"]
+              args:
+                - >-
+                  set -e;
+                  out=$(curl -fsS --max-time 120 -X POST http://aiops-agent:8000/internal/jobs/scan);
+                  echo "{\"job\":\"aiops-scan\",\"status\":\"ok\",\"result\":$out}"
+              resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {cpu: 100m, memory: 32Mi}}
+              securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+---
+# ------------------------------------------------------------------ Recalcul du risque de départ (chaque nuit, 02:00)
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: churn-recompute
+  labels: {owner: equipe-fidelisation}
+spec:
+  schedule: "0 2 * * *"
+  timeZone: "Africa/Tunis"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels: {role: crm-job}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext: {runAsNonRoot: true, runAsUser: 100, seccompProfile: {type: RuntimeDefault}}
+          containers:
+            - name: churn
+              image: curlimages/curl:8.11.1
+              command: ["sh", "-c", "curl -fsS --retry 3 -X POST http://feedback-service:8000/internal/jobs/churn-recompute"]
+              resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {cpu: 100m, memory: 32Mi}}
+              securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+---
+# ------------------------------------------------------------------ Sauvegarde PostgreSQL (chaque nuit, 01:00, rétention 7 jours)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-backups
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 2Gi}}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: postgres-backup
+  labels: {owner: equipe-exploitation}
+spec:
+  schedule: "0 1 * * *"
+  timeZone: "Africa/Tunis"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 7
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels: {role: crm-backup}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext: {runAsNonRoot: true, runAsUser: 70, runAsGroup: 70, fsGroup: 70, seccompProfile: {type: RuntimeDefault}}
+          containers:
+            - name: backup
+              image: postgres:16-alpine
+              env:
+                - {name: PGHOST, value: postgres}
+                - {name: PGUSER, value: postgres}
+                - name: PGPASSWORD
+                  valueFrom: {secretKeyRef: {name: crm-postgres-admin, key: password}}
+              command: ["sh", "-c"]
+              args:
+                - |
+                  set -eu
+                  log() { echo "{\"job\":\"postgres-backup\",\"at\":\"$(date -u +%FT%TZ)\",\"msg\":\"$1\"}"; }
+                  file="/backups/telcocare-$(date -u +%Y%m%d-%H%M%S).sql.gz"
+                  df -h /backups | tail -1
+                  log "début de la sauvegarde vers $file"
+                  if ! pg_dumpall --clean --if-exists | gzip -9 > "$file"; then
+                    log "ÉCHEC de pg_dumpall"; rm -f "$file"; exit 1
+                  fi
+                  gzip -t "$file" || { log "ÉCHEC : archive corrompue"; exit 1; }
+                  log "sauvegarde OK ($(du -h "$file" | cut -f1))"
+                  find /backups -name 'telcocare-*.sql.gz' -mtime +7 -print -delete
+                  log "rétention appliquée (7 jours)"
+              resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 500m, memory: 256Mi}}
+              securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+              volumeMounts:
+                - {name: backups, mountPath: /backups}
+          volumes:
+            - name: backups
+              persistentVolumeClaim: {claimName: postgres-backups}

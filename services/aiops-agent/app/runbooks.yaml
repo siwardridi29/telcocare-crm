@@ -1,0 +1,137 @@
+# Base de connaissances contrôlée de l'agent AIOps (runbooks).
+# L'agent ne consulte QUE cette base + les signaux observés : pas d'accès shell, pas d'écriture.
+# Chaque action proposée indique son risque, ses prérequis et sa procédure de retour arrière.
+
+ServiceDown:
+  title: "Service indisponible"
+  severity: critical
+  hypotheses:
+    - when: "restarts > 2"
+      cause: "Le conteneur redémarre en boucle (CrashLoopBackOff) : erreur au démarrage ou dépendance absente."
+    - when: "memory_ratio > 0.9"
+      cause: "Le conteneur dépasse sa limite mémoire (OOMKilled)."
+    - when: "recent_errors > 0"
+      cause: "Des erreurs applicatives précèdent l'arrêt : voir les logs Loki joints."
+    - when: "always"
+      cause: "Le pod ne répond plus aux sondes de vivacité (/health/live)."
+  actions:
+    - action: "Inspecter le pod et ses événements"
+      command: "kubectl -n telcocare describe pod -l app={service} && kubectl -n telcocare logs -l app={service} --previous --tail=100"
+      risk: low
+      prerequisites: "Aucun (lecture seule)"
+      rollback: "Sans objet"
+    - action: "Revenir à la version précédente du déploiement"
+      command: "kubectl -n telcocare rollout undo deployment/{service}"
+      risk: medium
+      prerequisites: "Un déploiement récent a eu lieu ; révision précédente saine"
+      rollback: "kubectl -n telcocare rollout undo deployment/{service} (ré-applique la révision actuelle)"
+    - action: "Augmenter la limite mémoire de 256 Mi à 512 Mi"
+      command: "kubectl -n telcocare set resources deployment/{service} --limits=memory=512Mi"
+      risk: medium
+      prerequisites: "Cause OOMKilled confirmée ; capacité disponible sur le nœud"
+      rollback: "kubectl -n telcocare set resources deployment/{service} --limits=memory=256Mi"
+
+HighErrorRate:
+  title: "Taux d'erreurs HTTP 5xx élevé"
+  severity: high
+  hypotheses:
+    - when: "db_down"
+      cause: "PostgreSQL est indisponible : les requêtes du service échouent (sonde /health/ready en échec)."
+    - when: "recent_errors > 0"
+      cause: "Erreurs applicatives récentes dans les logs (exception non gérée)."
+    - when: "always"
+      cause: "Une dépendance appelée via Dapr (service invocation) répond en erreur."
+  actions:
+    - action: "Vérifier l'état de PostgreSQL et des connexions"
+      command: "kubectl -n telcocare get pods -l app=postgres && kubectl -n telcocare logs statefulset/postgres --tail=50"
+      risk: low
+      prerequisites: "Aucun (lecture seule)"
+      rollback: "Sans objet"
+    - action: "Revenir à la version précédente"
+      command: "kubectl -n telcocare rollout undo deployment/{service}"
+      risk: medium
+      prerequisites: "Erreurs apparues après un déploiement"
+      rollback: "kubectl -n telcocare rollout undo deployment/{service}"
+
+HighLatency:
+  title: "Latence p95 dégradée"
+  severity: warning
+  hypotheses:
+    - when: "cpu_ratio > 0.8"
+      cause: "Saturation CPU : le service atteint sa limite, les requêtes s'accumulent."
+    - when: "always"
+      cause: "Ralentissement d'une dépendance (base de données ou service appelé)."
+  actions:
+    - action: "Ajouter des réplicas (mise à l'échelle horizontale)"
+      command: "kubectl -n telcocare scale deployment/{service} --replicas=3"
+      risk: low
+      prerequisites: "Capacité du cluster suffisante ; service sans état"
+      rollback: "kubectl -n telcocare scale deployment/{service} --replicas=1"
+    - action: "Vérifier l'autoscaler (HPA)"
+      command: "kubectl -n telcocare get hpa && kubectl -n telcocare describe hpa {service}"
+      risk: low
+      prerequisites: "Aucun (lecture seule)"
+      rollback: "Sans objet"
+
+EventConsumerErrors:
+  title: "Échecs de consommation d'événements Kafka"
+  severity: high
+  hypotheses:
+    - when: "recent_errors > 0"
+      cause: "Message invalide (poison message) ou bug du gestionnaire : les événements partent en dead-letter."
+    - when: "always"
+      cause: "Le service ne parvient pas à écrire en base pendant le traitement."
+  actions:
+    - action: "Lire les derniers messages en dead-letter"
+      command: "kubectl -n telcocare exec -it kafka-0 -- /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic crm.deadletter --from-beginning --max-messages 5"
+      risk: low
+      prerequisites: "Aucun (lecture seule)"
+      rollback: "Sans objet"
+    - action: "Revenir à la version précédente du consommateur"
+      command: "kubectl -n telcocare rollout undo deployment/{service}"
+      risk: medium
+      prerequisites: "Erreurs apparues après un déploiement"
+      rollback: "kubectl -n telcocare rollout undo deployment/{service}"
+
+ComplaintSpike:
+  title: "Pic anormal de réclamations"
+  severity: warning
+  hypotheses:
+    - when: "active_outages > 0"
+      cause: "Pic expliqué par une panne de zone déjà détectée : vérifier que les clients sont bien informés."
+    - when: "always"
+      cause: "Panne non encore détectée, ou soumissions automatisées (abus) : vérifier la répartition par zone et par client."
+  actions:
+    - action: "Consulter les pannes actives et la répartition par zone"
+      command: "Console agent > Pannes ; Grafana > TelcoCare Métier > Réclamations par zone"
+      risk: low
+      prerequisites: "Aucun"
+      rollback: "Sans objet"
+    - action: "Augmenter les réplicas de complaint-service avant saturation"
+      command: "kubectl -n telcocare scale deployment/complaint-service --replicas=4"
+      risk: low
+      prerequisites: "Capacité disponible"
+      rollback: "kubectl -n telcocare scale deployment/complaint-service --replicas=2"
+
+SecurityRuntimeAlert:
+  title: "Comportement suspect détecté au runtime (Falco)"
+  severity: critical
+  hypotheses:
+    - when: "always"
+      cause: "Un processus inattendu (shell, outil réseau) s'exécute dans un conteneur : compromission possible."
+  actions:
+    - action: "Préserver les preuves (logs et description du pod)"
+      command: "kubectl -n telcocare logs {pod} > evidence-{pod}.log && kubectl -n telcocare get pod {pod} -o yaml > evidence-{pod}.yaml"
+      risk: low
+      prerequisites: "Aucun"
+      rollback: "Sans objet"
+    - action: "Isoler le pod (NetworkPolicy deny-all ciblée)"
+      command: "kubectl -n telcocare label pod {pod} quarantine=true  # active la politique quarantine-deny-all"
+      risk: high
+      prerequisites: "Validation par l'équipe sécurité ; preuves préservées"
+      rollback: "kubectl -n telcocare label pod {pod} quarantine-"
+    - action: "Redéployer une image saine"
+      command: "kubectl -n telcocare rollout restart deployment/{service}"
+      risk: medium
+      prerequisites: "Image vérifiée (Trivy) et signée (Cosign)"
+      rollback: "Sans objet"

@@ -1,0 +1,39 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: telcocare
+
+labels:
+  - pairs: {app.kubernetes.io/managed-by: kustomize}
+
+resources:
+  - namespace.yaml
+  - config/common-configmap.yaml
+  - dapr/components.yaml
+  - infra/postgres.yaml
+  - infra/kafka.yaml
+  - infra/redis.yaml
+  - infra/keycloak.yaml
+  - apps/customer-service.yaml
+  - apps/complaint-service.yaml
+  - apps/ai-service.yaml
+  - apps/diagnostic-service.yaml
+  - apps/outage-service.yaml
+  - apps/billing-service.yaml
+  - apps/appointment-service.yaml
+  - apps/notification-service.yaml
+  - apps/feedback-service.yaml
+  - apps/analytics-service.yaml
+  - apps/aiops-agent.yaml
+  - apps/frontend.yaml
+  - security/network-policies.yaml
+  - security/rbac-teams.yaml
+  - ops/autoscaling.yaml
+  - ops/cronjobs.yaml
+  - ingress.yaml
+
+# Le realm Keycloak est versionné ; les Secrets ne le sont jamais (scripts/generate-secrets.sh)
+configMapGenerator:
+  - name: keycloak-realm
+    files: [infra/keycloak/telcocare-realm.json]
+generatorOptions:
+  disableNameSuffixHash: true

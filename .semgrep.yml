@@ -1,0 +1,47 @@
+# Règles SAST spécifiques au projet (en plus des jeux OWASP / Python de Semgrep)
+rules:
+  - id: telcocare-no-tls-verify-disabled
+    languages: [python]
+    severity: ERROR
+    message: "Vérification TLS désactivée (attaque de l'homme du milieu possible)"
+    pattern-either:
+      - pattern: 'httpx.$F(..., verify=False, ...)'
+      - pattern: 'requests.$F(..., verify=False, ...)'
+
+  - id: telcocare-no-shell-true
+    languages: [python]
+    severity: ERROR
+    message: "subprocess avec shell=True (injection de commande)"
+    pattern: 'subprocess.$F(..., shell=True, ...)'
+
+  - id: telcocare-no-raw-sql-format
+    languages: [python]
+    severity: ERROR
+    message: "SQL construit par formatage de chaîne (injection SQL) - utiliser SQLAlchemy / paramètres liés"
+    pattern-either:
+      - pattern: '$CONN.execute(f"...")'
+      - pattern: '$CONN.execute("..." % ...)'
+      - pattern: '$CONN.execute("...".format(...))'
+
+  - id: telcocare-jwt-no-verify
+    languages: [python]
+    severity: ERROR
+    message: "Jeton JWT décodé sans vérification de signature"
+    pattern: 'jwt.decode(..., options={..., "verify_signature": False, ...}, ...)'
+
+  - id: telcocare-internal-route-must-not-require-user
+    languages: [python]
+    severity: WARNING
+    message: "Route publique sans contrôle d'accès - vérifier qu'elle n'expose pas de données client"
+    patterns:
+      - pattern: |
+          @app.$METHOD("$PATH", ...)
+          def $F(...):
+              ...
+      - metavariable-regex:
+          metavariable: $PATH
+          regex: ^/(customers|complaints)/.*
+      - pattern-not: |
+          @app.$METHOD("$PATH", ...)
+          def $F(..., $U=Depends(...), ...):
+              ...

@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: telcocare
+    folder: TelcoCare
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards

@@ -1,0 +1,162 @@
+# ---------------------------------------------------------------------------
+# Building block Pub/Sub : Kafka. « scopes » = seuls ces app-id peuvent l'utiliser.
+# ---------------------------------------------------------------------------
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: crm-pubsub
+spec:
+  type: pubsub.kafka
+  version: v1
+  metadata:
+    - name: brokers
+      value: "kafka-0.kafka-headless.telcocare.svc.cluster.local:9092"
+    - name: consumerGroup
+      value: "{appID}"
+    - name: clientID
+      value: "{appID}"
+    - name: authType
+      value: "none"            # en production : « password » (SASL/SCRAM) + TLS, identifiants via secretKeyRef
+    - name: initialOffset
+      value: "oldest"
+    - name: maxMessageBytes
+      value: "1048576"
+scopes: [customer, complaint, ai, diagnostic, outage, billing, appointment, notification, feedback, analytics, aiops]
+---
+# ---------------------------------------------------------------------------
+# Building block State Management : Redis, pour des données temporaires (durée de vie limitée).
+# Seul complaint-service y a accès.
+# ---------------------------------------------------------------------------
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: crm-state
+spec:
+  type: state.redis
+  version: v1
+  metadata:
+    - name: redisHost
+      value: "redis.telcocare.svc.cluster.local:6379"
+    - name: redisPassword
+      secretKeyRef: {name: crm-redis, key: password}
+auth:
+  secretStore: kubernetes
+scopes: [complaint]
+---
+# ---------------------------------------------------------------------------
+# Résilience : retries exponentiels sur les événements, disjoncteur sur les invocations
+# ---------------------------------------------------------------------------
+apiVersion: dapr.io/v1alpha1
+kind: Resiliency
+metadata:
+  name: crm-resiliency
+spec:
+  policies:
+    retries:
+      eventRetry:
+        policy: exponential
+        maxInterval: 15s
+        maxRetries: 5
+      invokeRetry:
+        policy: constant
+        duration: 1s
+        maxRetries: 3
+    timeouts:
+      invokeTimeout: 5s
+    circuitBreakers:
+      invokeCB:
+        maxRequests: 1
+        interval: 30s
+        timeout: 30s
+        trip: consecutiveFailures >= 5
+  targets:
+    components:
+      crm-pubsub:
+        inbound:
+          retry: eventRetry
+    apps:
+      customer:
+        retry: invokeRetry
+        timeout: invokeTimeout
+        circuitBreaker: invokeCB
+      outage:
+        retry: invokeRetry
+        timeout: invokeTimeout
+        circuitBreaker: invokeCB
+      complaint:
+        retry: invokeRetry
+        timeout: invokeTimeout
+      feedback:
+        retry: invokeRetry
+        timeout: invokeTimeout
+---
+# ---------------------------------------------------------------------------
+# Configuration : traçage OpenTelemetry + contrôle d'accès deny-by-default
+# (l'identité des appelants est garantie par le mTLS de Dapr Sentry)
+# ---------------------------------------------------------------------------
+apiVersion: dapr.io/v1alpha1
+kind: Configuration
+metadata:
+  name: crm-config
+spec:
+  tracing:
+    samplingRate: "1"
+    otel:
+      endpointAddress: "otel-collector.monitoring:4317"
+      isSecure: false
+      protocol: grpc
+  metric:
+    enabled: true
+  secrets:
+    scopes:
+      - storeName: kubernetes
+        defaultAccess: deny
+        allowedSecrets: [crm-db-customer, crm-db-complaint, crm-db-diagnostic, crm-db-outage, crm-db-billing,
+                         crm-db-appointment, crm-db-notification, crm-db-feedback, crm-db-analytics, crm-db-aiops]
+  accessControl:
+    defaultAction: deny
+    trustDomain: "public"
+    policies:
+      - appId: complaint          # complaint -> customer : lecture d'une fiche client
+        defaultAction: deny
+        trustDomain: "public"
+        namespace: "telcocare"
+        operations:
+          - name: /internal/customers/*
+            httpVerb: ["GET"]
+            action: allow
+      - appId: diagnostic         # diagnostic -> outage : état de la zone
+        defaultAction: deny
+        trustDomain: "public"
+        namespace: "telcocare"
+        operations:
+          - name: /internal/zone-status
+            httpVerb: ["GET"]
+            action: allow
+      - appId: notification       # notification -> customer : clients d'une zone (SMS de masse)
+        defaultAction: deny
+        trustDomain: "public"
+        namespace: "telcocare"
+        operations:
+          - name: /internal/customers-by-zone/*
+            httpVerb: ["GET"]
+            action: allow
+      - appId: feedback           # feedback -> customer : clients d'une zone (compensation)
+        defaultAction: deny
+        trustDomain: "public"
+        namespace: "telcocare"
+        operations:
+          - name: /internal/customers-by-zone/*
+            httpVerb: ["GET"]
+            action: allow
+      - appId: customer           # customer -> complaint / feedback : vue 360°
+        defaultAction: deny
+        trustDomain: "public"
+        namespace: "telcocare"
+        operations:
+          - name: /internal/complaints
+            httpVerb: ["GET"]
+            action: allow
+          - name: /internal/surveys
+            httpVerb: ["GET"]
+            action: allow

@@ -1,0 +1,431 @@
+# =====================================================================
+# TelcoCare CRM - environnement local complet (Docker Compose)
+#   docker compose up -d --build        -> plateforme + observabilité
+#   AUTH_ENABLED=true docker compose --profile auth up -d -> + Keycloak (authentification)
+# Tout passe par http://localhost:8080 : application, /auth (Keycloak), /grafana, /prometheus,
+# /alertmanager, /kafka-ui, /jaeger (outils réservés au rôle admin).
+#
+# Chaque microservice = 2 conteneurs :
+#   <nom>-service : sidecar Dapr (propriétaire du réseau, nom DNS du service)
+#   <nom>-app     : application FastAPI, qui partage le réseau du sidecar
+# =====================================================================
+name: telcocare
+
+x-app-env: &app-env
+  ENVIRONMENT: local
+  DAPR_ENABLED: "true"
+  DAPR_HTTP_PORT: "3500"
+  PUBSUB_NAME: crm-pubsub
+  STATE_STORE: crm-state
+  DEMO_MODE: "true"
+  OTEL_ENABLED: "true"
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+  AUTH_ENABLED: ${AUTH_ENABLED:-false}
+  KEYCLOAK_URL: http://keycloak:8080/auth
+  KEYCLOAK_REALM: telcocare
+  LOG_LEVEL: INFO
+
+x-app: &app
+  restart: unless-stopped
+  deploy:
+    resources:
+      limits: {cpus: "0.50", memory: 256M}
+  read_only: true
+  tmpfs: [/tmp]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+
+x-dapr: &dapr
+  image: daprio/daprd:1.15.5
+  restart: unless-stopped
+  volumes: ["./deploy/compose/dapr:/dapr:ro"]
+  depends_on:
+    kafka: {condition: service_healthy}
+    redis: {condition: service_healthy}
+  networks: [crm]
+  deploy:
+    resources:
+      limits: {cpus: "0.30", memory: 128M}
+
+services:
+
+  # ---------------------------------------------------------- customer-service
+  customer-service:
+    <<: *dapr
+    command: ["./daprd", "--app-id", "customer", "--app-port", "8000", "--dapr-http-port", "3500",
+              "--resources-path", "/dapr/components", "--config", "/dapr/config.yaml", "--log-as-json"]
+  customer-app:
+    <<: *app
+    build: {context: ., dockerfile: services/Dockerfile, args: {SERVICE: customer-service}}
+    image: telcocare/customer-service:local
+    network_mode: "service:customer-service"
+    depends_on:
+      customer-service: {condition: service_started}
+      postgres: {condition: service_healthy}
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgresql+psycopg://customer:customer_pwd@postgres:5432/customer_db
+      REGISTRATION_CLIENT_SECRET: registration_demo
+
+  # ---------------------------------------------------------- complaint-service
+  complaint-service:
+    <<: *dapr
+    command: ["./daprd", "--app-id", "complaint", "--app-port", "8000", "--dapr-http-port", "3500",
+              "--resources-path", "/dapr/components", "--config", "/dapr/config.yaml", "--log-as-json"]
+  complaint-app:
+    <<: *app
+    build: {context: ., dockerfile: services/Dockerfile, args: {SERVICE: complaint-service}}
+    image: telcocare/complaint-service:local
+    network_mode: "service:complaint-service"
+    depends_on:
+      complaint-service: {condition: service_started}
+      postgres: {condition: service_healthy}
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgresql+psycopg://complaint:complaint_pwd@postgres:5432/complaint_db
+
+  # ---------------------------------------------------------- ai-service
+  ai-service:
+    <<: *dapr
+    command: ["./daprd", "--app-id", "ai", "--app-port", "8000", "--dapr-http-port", "3500",
+              "--resources-path", "/dapr/components", "--config", "/dapr/config.yaml", "--log-as-json"]
+  ai-app:
+    <<: *app
+    build: {context: ., dockerfile: services/Dockerfile, args: {SERVICE: ai-service}}
+    image: telcocare/ai-service:local
+    network_mode: "service:ai-service"
+    depends_on:
+      ai-service: {condition: service_started}
+    environment:
+      <<: *app-env
+      LLM_API_URL: ${LLM_API_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-llama3.1}
+
+  # ---------------------------------------------------------- diagnostic-service
+  diagnostic-service:
+    <<: *dapr
+    command: ["./daprd", "--app-id", "diagnostic", "--app-port", "8000", "--dapr-http-port", "3500",
+              "--resources-path", "/dapr/components", "--config", "/dapr/config.yaml", "--log-as-json"]
+  diagnostic-app:
+    <<: *app
+    build: {context: ., dockerfile: services/Dockerfile, args: {SERVICE: diagnostic-service}}
+    image: telcocare/diagnostic-service:local
+    network_mode: "service:diagnostic-service"
+    depends_on:
+      diagnostic-service: {condition: service_started}
+      postgres: {condition: service_healthy}
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgresql+psycopg://diagnostic:diagnostic_pwd@postgres:5432/diagnostic_db
+
+  # ---------------------------------------------------------- outage-service
+  outage-service:
+    <<: *dapr
+    command: ["./daprd", "--app-id", "outage", "--app-port", "8000", "--dapr-http-port", "3500",
+              "--resources-path", "/dapr/components", "--config", "/dapr/config.yaml", "--log-as-json"]
+  outage-app:
+    <<: *app
+    build: {context: ., dockerfile: services/Dockerfile, args: {SERVICE: outage-service}}
+    image: telcocare/outage-service:local
+    network_mode: "service:outage-service"
+    depends_on:
+      outage-service: {condition: service_started}
+      postgres: {condition: service_healthy}
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgresql+psycopg://outage:outage_pwd@postgres:5432/outage_db
+      OUTAGE_THRESHOLD: "5"
+      OUTAGE_WINDOW_MIN: "10"
+
+  # ---------------------------------------------------------- billing-service
+  billing-service:
+    <<: *dapr
+    command: ["./daprd", "--app-id", "billing", "--app-port", "8000", "--dapr-http-port", "3500",
+              "--resources-path", "/dapr/components", "--config", "/dapr/config.yaml", "--log-as-json"]
+  billing-app:
+    <<: *app
+    build: {context: ., dockerfile: services/Dockerfile, args: {SERVICE: billing-service}}
+    image: telcocare/billing-service:local
+    network_mode: "service:billing-service"
+    depends_on:
+      billing-service: {condition: service_started}
+      postgres: {condition: service_healthy}
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgresql+psycopg://billing:billing_pwd@postgres:5432/billing_db
+
+  # ---------------------------------------------------------- appointment-service
+  appointment-service:
+    <<: *dapr
+    command: ["./daprd", "--app-id", "appointment", "--app-port", "8000", "--dapr-http-port", "3500",
+              "--resources-path", "/dapr/components", "--config", "/dapr/config.yaml", "--log-as-json"]
+  appointment-app:
+    <<: *app
+    build: {context: ., dockerfile: services/Dockerfile, args: {SERVICE: appointment-service}}
+    image: telcocare/appointment-service:local
+    network_mode: "service:appointment-service"
+    depends_on:
+      appointment-service: {condition: service_started}
+      postgres: {condition: service_healthy}
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgresql+psycopg://appointment:appointment_pwd@postgres:5432/appointment_db
+
+  # ---------------------------------------------------------- notification-service
+  notification-service:
+    <<: *dapr
+    command: ["./daprd", "--app-id", "notification", "--app-port", "8000", "--dapr-http-port", "3500",
+              "--resources-path", "/dapr/components", "--config", "/dapr/config.yaml", "--log-as-json"]
+  notification-app:
+    <<: *app
+    build: {context: ., dockerfile: services/Dockerfile, args: {SERVICE: notification-service}}
+    image: telcocare/notification-service:local
+    network_mode: "service:notification-service"
+    depends_on:
+      notification-service: {condition: service_started}
+      postgres: {condition: service_healthy}
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgresql+psycopg://notification:notification_pwd@postgres:5432/notification_db
+
+  # ---------------------------------------------------------- feedback-service
+  feedback-service:
+    <<: *dapr
+    command: ["./daprd", "--app-id", "feedback", "--app-port", "8000", "--dapr-http-port", "3500",
+              "--resources-path", "/dapr/components", "--config", "/dapr/config.yaml", "--log-as-json"]
+  feedback-app:
+    <<: *app
+    build: {context: ., dockerfile: services/Dockerfile, args: {SERVICE: feedback-service}}
+    image: telcocare/feedback-service:local
+    network_mode: "service:feedback-service"
+    depends_on:
+      feedback-service: {condition: service_started}
+      postgres: {condition: service_healthy}
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgresql+psycopg://feedback:feedback_pwd@postgres:5432/feedback_db
+
+  # ---------------------------------------------------------- analytics-service
+  analytics-service:
+    <<: *dapr
+    command: ["./daprd", "--app-id", "analytics", "--app-port", "8000", "--dapr-http-port", "3500",
+              "--resources-path", "/dapr/components", "--config", "/dapr/config.yaml", "--log-as-json"]
+  analytics-app:
+    <<: *app
+    build: {context: ., dockerfile: services/Dockerfile, args: {SERVICE: analytics-service}}
+    image: telcocare/analytics-service:local
+    network_mode: "service:analytics-service"
+    depends_on:
+      analytics-service: {condition: service_started}
+      postgres: {condition: service_healthy}
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgresql+psycopg://analytics:analytics_pwd@postgres:5432/analytics_db
+
+  # ---------------------------------------------------------- aiops-agent
+  aiops-agent:
+    <<: *dapr
+    command: ["./daprd", "--app-id", "aiops", "--app-port", "8000", "--dapr-http-port", "3500",
+              "--resources-path", "/dapr/components", "--config", "/dapr/config.yaml", "--log-as-json"]
+  aiops-app:
+    <<: *app
+    build: {context: ., dockerfile: services/Dockerfile, args: {SERVICE: aiops-agent}}
+    image: telcocare/aiops-agent:local
+    network_mode: "service:aiops-agent"
+    depends_on:
+      aiops-agent: {condition: service_started}
+      postgres: {condition: service_healthy}
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgresql+psycopg://aiops:aiops_pwd@postgres:5432/aiops_db
+      PROMETHEUS_URL: http://prometheus:9090
+      LOKI_URL: http://loki:3100
+      TARGET_NAMESPACE: compose
+      ALERT_WEBHOOK_TOKEN: ${ALERT_WEBHOOK_TOKEN:-change-me-webhook}
+      OBSERVABILITY_ROLES: admin
+      LLM_API_URL: ${LLM_API_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-llama3.1}
+
+  # ---------------------------------------------------------- frontend (nginx)
+  frontend:
+    build: {context: ./frontend}
+    image: telcocare/frontend:local
+    restart: unless-stopped
+    ports: ["8080:8080"]
+    networks: [crm]
+    environment:
+      AUTH_ENABLED: ${AUTH_ENABLED:-false}
+      PLATFORM_ENV: docker-compose
+      KEYCLOAK_UPSTREAM: keycloak:8080
+      AUTHZ_UPSTREAM: aiops-agent:8000
+      GRAFANA_UPSTREAM: grafana:3000
+      PROMETHEUS_UPSTREAM: prometheus:9090
+      ALERTMANAGER_UPSTREAM: alertmanager:9093
+      KAFKAUI_UPSTREAM: kafka-ui:8080
+      JAEGER_UPSTREAM: jaeger:16686
+      OBS_TRACES: jaeger
+    depends_on: [complaint-service, customer-service]
+
+  # ---------------------------------------------------------- crons (équivalent des CronJobs Kubernetes)
+  scheduler:
+    image: curlimages/curl:8.11.1
+    restart: unless-stopped
+    networks: [crm]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          sleep 60
+          curl -s -X POST http://complaint-service:8000/internal/jobs/sla-check > /dev/null
+          curl -s -X POST http://aiops-agent:8000/internal/jobs/scan > /dev/null
+        done
+
+  # ---------------------------------------------------------- données et messagerie
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    networks: [crm]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_admin_pwd}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/compose/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 20
+
+  kafka:
+    image: apache/kafka:3.9.0
+    restart: unless-stopped
+    networks: [crm]
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_NUM_PARTITIONS: 3
+    volumes: [kafkadata:/var/lib/kafka/data]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      retries: 20
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    networks: [crm]
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "48mb"]
+    healthcheck: {test: ["CMD", "redis-cli", "ping"], interval: 5s, retries: 10}
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:v0.7.2
+    restart: unless-stopped
+    networks: [crm]
+    ports: ["8085:8080"]
+    environment:
+      KAFKA_CLUSTERS_0_NAME: telcocare
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      SERVER_SERVLET_CONTEXT_PATH: /kafka-ui
+    depends_on: [kafka]
+
+  # ---------------------------------------------------------- observabilité
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    restart: unless-stopped
+    networks: [crm]
+    ports: ["16686:16686"]
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+      QUERY_BASE_PATH: /jaeger
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    restart: unless-stopped
+    networks: [crm]
+    ports: ["9090:9090"]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--web.enable-lifecycle",
+              "--web.external-url=http://localhost:8080/prometheus", "--web.route-prefix=/"]
+    volumes:
+      - ./deploy/compose/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    restart: unless-stopped
+    networks: [crm]
+    ports: ["9093:9093"]
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager",
+              "--web.external-url=http://localhost:8080/alertmanager", "--web.route-prefix=/"]
+    volumes: ["./deploy/compose/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro"]
+
+  loki:
+    image: grafana/loki:3.3.2
+    restart: unless-stopped
+    networks: [crm]
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+
+  promtail:
+    image: grafana/promtail:3.3.2
+    restart: unless-stopped
+    networks: [crm]
+    command: ["-config.file=/etc/promtail/config.yml"]
+    volumes:
+      - ./deploy/compose/promtail/config.yml:/etc/promtail/config.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    restart: unless-stopped
+    networks: [crm]
+    ports: ["3000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SERVER_ROOT_URL: "%(protocol)s://%(domain)s/grafana/"
+      GF_SECURITY_ALLOW_EMBEDDING: "true"
+      GF_USERS_VIEWERS_CAN_EDIT: "true"
+    volumes:
+      - ./deploy/compose/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+
+  # ---------------------------------------------------------- sécurité (profil optionnel)
+  keycloak:
+    profiles: [auth]
+    image: quay.io/keycloak/keycloak:26.0.7
+    restart: unless-stopped
+    networks: [crm]
+    ports: ["8180:8080"]
+    command: ["start-dev", "--import-realm"]
+    depends_on:
+      postgres: {condition: service_healthy}
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak_db
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: keycloak_pwd
+      REGISTRATION_CLIENT_SECRET: registration_demo
+      KC_HTTP_RELATIVE_PATH: /auth        # servi par le frontend sur http://localhost:8080/auth
+      KC_HOSTNAME_STRICT: "false"
+      KC_PROXY_HEADERS: xforwarded
+    volumes: ["./k8s/base/infra/keycloak/telcocare-realm.json:/opt/keycloak/data/import/telcocare-realm.json:ro"]
+
+networks:
+  crm: {}
+
+volumes:
+  pgdata: {}
+  kafkadata: {}

@@ -1,0 +1,3 @@
+# Vulnérabilités acceptées temporairement (une ligne par CVE, avec justification et date de revue).
+# Exemple :
+# CVE-2024-XXXXX  # non exploitable : bibliothèque non utilisée à l'exécution - revue le 2027-01-31

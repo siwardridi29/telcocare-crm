@@ -1,0 +1,15 @@
+# Gitleaks : règles par défaut + liste blanche des valeurs de DÉMONSTRATION documentées.
+# Ces valeurs ne servent qu'en local (Docker Compose) ; en Kubernetes, scripts/generate-secrets.sh
+# génère des secrets aléatoires qui ne sont jamais versionnés.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Valeurs de démonstration locales"
+paths = [
+  '''k8s/base/infra/keycloak/telcocare-realm\.json''',
+  '''deploy/compose/postgres/init\.sql''',
+  '''deploy/compose/alertmanager/alertmanager\.yml''',
+  '''docker-compose\.yml''',
+  '''GUIDE\.md''',
+]

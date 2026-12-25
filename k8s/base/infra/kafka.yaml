@@ -1,0 +1,133 @@
+# Apache Kafka en mode KRaft (sans ZooKeeper), un nœud pour le développement.
+# En production : opérateur Strimzi, 3 brokers, réplication 3, TLS + SASL/SCRAM, ACL par topic.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kafka
+  labels: {app: kafka, tier: messaging}
+spec:
+  serviceName: kafka-headless
+  replicas: 1
+  selector:
+    matchLabels: {app: kafka}
+  template:
+    metadata:
+      labels: {app: kafka, tier: messaging}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: kafka
+          image: apache/kafka:3.9.0
+          ports:
+            - {name: client, containerPort: 9092}
+            - {name: controller, containerPort: 9093}
+          env:
+            - {name: KAFKA_NODE_ID, value: "1"}
+            - {name: KAFKA_PROCESS_ROLES, value: "broker,controller"}
+            - {name: KAFKA_LISTENERS, value: "PLAINTEXT://:9092,CONTROLLER://:9093"}
+            - {name: KAFKA_ADVERTISED_LISTENERS, value: "PLAINTEXT://kafka-0.kafka-headless.telcocare.svc.cluster.local:9092"}
+            - {name: KAFKA_CONTROLLER_LISTENER_NAMES, value: "CONTROLLER"}
+            - {name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP, value: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT"}
+            - {name: KAFKA_CONTROLLER_QUORUM_VOTERS, value: "1@localhost:9093"}
+            - {name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR, value: "1"}
+            - {name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR, value: "1"}
+            - {name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR, value: "1"}
+            - {name: KAFKA_AUTO_CREATE_TOPICS_ENABLE, value: "true"}
+            - {name: KAFKA_NUM_PARTITIONS, value: "3"}
+            - {name: KAFKA_LOG_DIRS, value: "/var/lib/kafka/data/logs"}
+            - {name: KAFKA_LOG_RETENTION_HOURS, value: "72"}
+            - {name: KAFKA_HEAP_OPTS, value: "-Xms384m -Xmx384m"}
+          resources:
+            requests: {cpu: 200m, memory: 640Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          readinessProbe:
+            tcpSocket: {port: client}
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null"]
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/kafka/data}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 2Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-headless
+  labels: {app: kafka}
+spec:
+  clusterIP: None
+  selector: {app: kafka}
+  ports:
+    - {name: client, port: 9092}
+    - {name: controller, port: 9093}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  labels: {app: kafka}
+spec:
+  selector: {app: kafka}
+  ports: [{name: client, port: 9092, targetPort: client}]
+---
+# Interface web Kafka (topics, messages, consumer lag)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka-ui
+  labels: {app: kafka-ui, tier: tooling}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: kafka-ui}
+  template:
+    metadata:
+      labels: {app: kafka-ui, tier: tooling}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: kafka-ui
+          image: provectuslabs/kafka-ui:v0.7.2
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - {name: KAFKA_CLUSTERS_0_NAME, value: telcocare}
+            - {name: KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS, value: "kafka-0.kafka-headless.telcocare.svc.cluster.local:9092"}
+            - {name: SERVER_SERVLET_CONTEXT_PATH, value: "/kafka-ui"}
+          readinessProbe: {httpGet: {path: /kafka-ui/actuator/health, port: http}, initialDelaySeconds: 20, periodSeconds: 10, timeoutSeconds: 5}
+          livenessProbe: {tcpSocket: {port: http}, initialDelaySeconds: 60, periodSeconds: 30}
+          resources:
+            requests: {cpu: 50m, memory: 256Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-ui
+spec:
+  selector: {app: kafka-ui}
+  ports: [{name: http, port: 8080, targetPort: http}]

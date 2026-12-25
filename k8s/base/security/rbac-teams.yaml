@@ -1,0 +1,79 @@
+# RBAC Kubernetes pour les humains et la CI (moindre privilège, par namespace).
+# Les groupes proviennent de l'IdP (OIDC Keycloak -> kube-apiserver) ou de certificats clients.
+#
+# | Groupe / compte          | Droits                                                    |
+# |--------------------------|-----------------------------------------------------------|
+# | telcocare-developers     | lecture seule (pods, logs, events, deployments)            |
+# | telcocare-ops            | exploitation : rollout, scale, restart, lecture des pods   |
+# | ci-deployer (SA)         | déploiement par la CI : apply des Deployments/Services...  |
+# | aiops-agent (SA)         | get/list pods uniquement (voir apps/aiops-agent.yaml)      |
+# Aucun de ces rôles ne peut lire les Secrets.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: telcocare-developer
+rules:
+  - apiGroups: ["", "apps", "batch", "autoscaling"]
+    resources: [pods, pods/log, events, services, configmaps, deployments, replicasets, statefulsets, jobs, cronjobs, horizontalpodautoscalers]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: telcocare-developers
+subjects:
+  - {kind: Group, name: telcocare-developers, apiGroup: rbac.authorization.k8s.io}
+roleRef: {kind: Role, name: telcocare-developer, apiGroup: rbac.authorization.k8s.io}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: telcocare-operator
+rules:
+  - apiGroups: ["", "apps", "batch", "autoscaling"]
+    resources: [pods, pods/log, events, services, configmaps, deployments, replicasets, statefulsets, jobs, cronjobs, horizontalpodautoscalers]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, deployments/scale, deployments/rollback]
+    verbs: [patch, update]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [delete]          # redémarrage d'un pod défaillant
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [create]          # lancer un CronJob manuellement (kubectl create job --from=cronjob/...)
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: telcocare-ops
+subjects:
+  - {kind: Group, name: telcocare-ops, apiGroup: rbac.authorization.k8s.io}
+roleRef: {kind: Role, name: telcocare-operator, apiGroup: rbac.authorization.k8s.io}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ci-deployer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ci-deployer
+rules:
+  - apiGroups: ["", "apps", "batch", "autoscaling", "networking.k8s.io", "policy", "dapr.io", "monitoring.coreos.com"]
+    resources: [deployments, statefulsets, services, configmaps, serviceaccounts, cronjobs, horizontalpodautoscalers,
+                ingresses, networkpolicies, poddisruptionbudgets, components, configurations, resiliencies,
+                servicemonitors, podmonitors, prometheusrules]
+    verbs: [get, list, watch, create, update, patch]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: [roles, rolebindings]
+    verbs: [get, list, create, update, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ci-deployer
+subjects:
+  - {kind: ServiceAccount, name: ci-deployer}
+roleRef: {kind: Role, name: ci-deployer, apiGroup: rbac.authorization.k8s.io}

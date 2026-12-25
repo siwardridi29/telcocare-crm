@@ -1,0 +1,101 @@
+# Keycloak (IAM : OAuth2/OIDC). Mode « start-dev » pour l'environnement de développement ;
+# en production : mode « start », TLS, haute disponibilité.
+# Les comptes sont enregistrés dans PostgreSQL (base keycloak_db) : ils sont conservés après un redémarrage.
+# Le realm est importé une seule fois, quand la base est vide.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keycloak
+  labels: {app: keycloak, tier: security}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: keycloak}
+  template:
+    metadata:
+      labels: {app: keycloak, tier: security}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        # Crée la base keycloak_db si elle n'existe pas (nouvelle installation ou mise à jour)
+        - name: create-database
+          image: postgres:16-alpine
+          env:
+            - {name: PGHOST, value: postgres}
+            - {name: PGUSER, value: postgres}
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: crm-postgres-admin, key: password}}
+            - name: KC_DB_PASSWORD
+              valueFrom: {secretKeyRef: {name: crm-keycloak-db, key: password}}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              until pg_isready -q; do echo "PostgreSQL pas encore prêt"; sleep 2; done
+              psql -q -v ON_ERROR_STOP=1 -v pwd="$KC_DB_PASSWORD" <<'SQL'
+              SELECT 'CREATE ROLE keycloak LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'keycloak')\gexec
+              ALTER ROLE keycloak PASSWORD :'pwd';
+              SELECT 'CREATE DATABASE keycloak_db OWNER keycloak' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'keycloak_db')\gexec
+              REVOKE CONNECT ON DATABASE keycloak_db FROM PUBLIC;
+              SQL
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {cpu: 200m, memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+      containers:
+        - name: keycloak
+          image: quay.io/keycloak/keycloak:26.0.7
+          args: ["start-dev", "--import-realm", "--health-enabled=true"]
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: management, containerPort: 9000}
+          env:
+            - {name: KC_BOOTSTRAP_ADMIN_USERNAME, value: admin}
+            - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom: {secretKeyRef: {name: crm-keycloak-admin, key: password}}
+            # Servi sous /auth par le frontend (même origine que l'application) ; l'URL publique
+            # est déduite des en-têtes X-Forwarded-* : fonctionne via l'Ingress comme via port-forward.
+            - {name: KC_DB, value: postgres}
+            - {name: KC_DB_URL, value: "jdbc:postgresql://postgres:5432/keycloak_db"}
+            - {name: KC_DB_USERNAME, value: keycloak}
+            - name: KC_DB_PASSWORD
+              valueFrom: {secretKeyRef: {name: crm-keycloak-db, key: password}}
+            - name: REGISTRATION_CLIENT_SECRET      # injecté dans le realm à l'import
+              valueFrom: {secretKeyRef: {name: crm-registration, key: client_secret}}
+            - {name: KC_HTTP_RELATIVE_PATH, value: "/auth"}
+            - {name: KC_HOSTNAME_STRICT, value: "false"}
+            - {name: KC_PROXY_HEADERS, value: "xforwarded"}
+            - {name: JAVA_OPTS_KC_HEAP, value: "-Xms256m -Xmx512m"}
+          resources:
+            requests: {cpu: 100m, memory: 512Mi}
+            limits: {cpu: "1", memory: 768Mi}
+          livenessProbe:
+            tcpSocket: {port: http}
+            initialDelaySeconds: 300
+            periodSeconds: 30
+          readinessProbe:
+            httpGet: {path: /auth/health/ready, port: management}
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: realm, mountPath: /opt/keycloak/data/import, readOnly: true}
+      volumes:
+        - name: realm
+          configMap: {name: keycloak-realm}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak
+spec:
+  selector: {app: keycloak}
+  ports: [{name: http, port: 8080, targetPort: http}]

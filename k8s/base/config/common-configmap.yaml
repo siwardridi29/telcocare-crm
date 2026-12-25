@@ -1,0 +1,19 @@
+# Configuration commune non sensible (les secrets sont lus via Dapr Secrets ou des Secrets Kubernetes)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: crm-common
+data:
+  ENVIRONMENT: "kubernetes"
+  LOG_LEVEL: "INFO"
+  DAPR_ENABLED: "true"
+  DAPR_HTTP_PORT: "3500"
+  PUBSUB_NAME: "crm-pubsub"
+  STATE_STORE: "crm-state"
+  DEMO_MODE: "false"
+  SECRET_STORE: "kubernetes"
+  OTEL_ENABLED: "true"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.monitoring:4317"
+  AUTH_ENABLED: "false"
+  KEYCLOAK_URL: "http://keycloak.telcocare:8080/auth"
+  KEYCLOAK_REALM: "telcocare"

@@ -1,0 +1,15 @@
+line-length = 130
+target-version = "py311"
+
+[lint]
+select = ["E", "F", "W", "I", "B", "S", "UP"]
+ignore = ["UP017", "S101", "S104", "B008", "E731", "S311", "B023"]
+
+[lint.per-file-ignores]
+"**/tests/**" = ["S105", "S106", "E402", "F401"]
+"tests/**" = ["E402", "S105", "S106"]
+"scripts/demo.py" = ["S310", "S105", "S603", "S607"]  # URLs locales, compte de démonstration documenté, kubectl
+"scripts/dev-local.py" = ["S310", "S603", "S110"]  # outil local : URLs 127.0.0.1 uniquement
+
+[lint.isort]
+known-first-party = ["crmcommon", "app"]

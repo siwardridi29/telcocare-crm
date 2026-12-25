@@ -1,0 +1,62 @@
+# Frontend (nginx non-root) : portail client, console agent, console d'exploitation + reverse proxy /api
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  labels: {app: frontend, app.kubernetes.io/part-of: telcocare, tier: frontend}
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels: {app: frontend}
+  template:
+    metadata:
+      labels: {app: frontend, app.kubernetes.io/part-of: telcocare, tier: frontend}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: frontend
+          image: telcocare/frontend:local
+          imagePullPolicy: IfNotPresent
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - {name: API_HOST_SUFFIX, value: ".telcocare.svc.cluster.local"}
+            - {name: AUTH_ENABLED, valueFrom: {configMapKeyRef: {name: crm-common, key: AUTH_ENABLED}}}
+            - {name: PLATFORM_ENV, valueFrom: {configMapKeyRef: {name: crm-common, key: ENVIRONMENT}}}
+            # Point d'entrée unique : nginx relaie Keycloak et les outils d'observabilité (accès contrôlé)
+            - {name: KEYCLOAK_UPSTREAM, value: "keycloak.telcocare.svc.cluster.local:8080"}
+            - {name: AUTHZ_UPSTREAM, value: "aiops-agent.telcocare.svc.cluster.local:8000"}
+            - {name: GRAFANA_UPSTREAM, value: "monitoring-grafana.monitoring.svc.cluster.local:80"}
+            - {name: PROMETHEUS_UPSTREAM, value: "monitoring-kube-prometheus-prometheus.monitoring.svc.cluster.local:9090"}
+            - {name: ALERTMANAGER_UPSTREAM, value: "monitoring-kube-prometheus-alertmanager.monitoring.svc.cluster.local:9093"}
+            - {name: KAFKAUI_UPSTREAM, value: "kafka-ui.telcocare.svc.cluster.local:8080"}
+            - {name: OBS_TRACES, value: "tempo"}
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {cpu: 200m, memory: 64Mi}
+          readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 10}
+          livenessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 20}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: nginx-conf, mountPath: /etc/nginx/conf.d}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: nginx-conf, emptyDir: {}}
+        - {name: tmp, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  labels: {app: frontend}
+spec:
+  selector: {app: frontend}
+  ports: [{name: http, port: 8080, targetPort: http}]

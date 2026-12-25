@@ -1,0 +1,16 @@
+# Toutes les alertes sont transmises à l'agent AIOps, qui ouvre un incident et propose des actions.
+route:
+  receiver: aiops-agent
+  group_by: [alertname, service, crm_service]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 1h
+receivers:
+  - name: aiops-agent
+    webhook_configs:
+      - url: http://aiops-agent:8000/alerts
+        send_resolved: true
+        http_config:
+          authorization:
+            type: Bearer
+            credentials: change-me-webhook

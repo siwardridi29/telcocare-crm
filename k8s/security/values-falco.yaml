@@ -1,0 +1,36 @@
+# helm upgrade --install falco falcosecurity/falco -n falco --create-namespace -f ce-fichier
+# Détection d'intrusion au runtime (appels système) -> Falcosidekick -> agent AIOps (incident « SecurityRuntimeAlert »)
+driver:
+  kind: modern_ebpf
+tty: true
+falcosidekick:
+  enabled: true
+  config:
+    webhook:
+      address: http://aiops-agent.telcocare:8000/falco
+      minimumpriority: warning
+      # Le jeton est injecté par scripts/install-platform.sh (--set) à partir du secret monitoring/aiops-webhook
+      customHeaders: ""
+customRules:
+  telcocare-rules.yaml: |-
+    - list: telcocare_namespaces
+      items: [telcocare]
+
+    - rule: TelcoCare - Shell dans un conteneur applicatif
+      desc: Un shell interactif est lancé dans un conteneur de la plateforme (compromission ou debug non autorisé)
+      condition: >
+        spawned_process and container and shell_procs and proc.tty != 0
+        and k8s.ns.name in (telcocare_namespaces)
+      output: >
+        Shell interactif dans %container.name (pod=%k8s.pod.name ns=%k8s.ns.name user=%user.name cmd=%proc.cmdline)
+      priority: WARNING
+      tags: [telcocare, shell, mitre_execution]
+
+    - rule: TelcoCare - Outil réseau suspect
+      desc: Exécution d'outils de reconnaissance réseau dans un conteneur de la plateforme
+      condition: >
+        spawned_process and container and proc.name in (nc, ncat, nmap, socat, tcpdump)
+        and k8s.ns.name in (telcocare_namespaces)
+      output: Outil réseau %proc.name lancé dans %container.name (pod=%k8s.pod.name)
+      priority: CRITICAL
+      tags: [telcocare, network, mitre_discovery]

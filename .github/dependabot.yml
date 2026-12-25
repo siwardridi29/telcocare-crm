@@ -1,0 +1,15 @@
+# Mises à jour automatiques des dépendances (maintenance préventive)
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /libs/crmcommon
+    schedule: {interval: weekly}
+  - package-ecosystem: docker
+    directory: /services
+    schedule: {interval: weekly}
+  - package-ecosystem: docker
+    directory: /frontend
+    schedule: {interval: weekly}
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}

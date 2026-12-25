@@ -1,0 +1,11 @@
+# Environnement de développement (kind / minikube) : images locales, authentification Keycloak activée
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+patches:
+  - target: {kind: ConfigMap, name: crm-common}
+    patch: |
+      - {op: replace, path: /data/ENVIRONMENT, value: dev}
+      - {op: replace, path: /data/AUTH_ENABLED, value: "true"}
+      - {op: replace, path: /data/DEMO_MODE, value: "true"}

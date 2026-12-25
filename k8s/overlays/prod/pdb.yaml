@@ -1,0 +1,27 @@
+# Au moins un pod disponible pendant les maintenances (drain de nœud, mise à jour du cluster)
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: complaint-service
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: complaint-service}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: customer-service
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: customer-service}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: frontend
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: frontend}

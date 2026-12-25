@@ -1,0 +1,252 @@
+# =============================================================================
+# Pipeline CI/CD DevSecOps - TelcoCare CRM
+#   Code source -> Secrets -> Tests -> SAST -> SCA -> IaC -> Build -> Scan image -> SBOM
+#   -> Signature -> DAST -> Approbation -> Déploiement progressif -> Vérification / rollback
+# Les étapes de sécurité BLOQUENT le pipeline en cas de vulnérabilité critique.
+# =============================================================================
+name: ci-cd
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/telcocare
+
+jobs:
+  # ---------------------------------------------------------------- 1. Secrets
+  secrets-scan:
+    name: Détection de secrets (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - name: Gitleaks
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.21.2 \
+            detect --source /repo --config /repo/.gitleaks.toml --redact --verbose --exit-code 1
+
+  # ---------------------------------------------------------------- 2. Qualité et tests
+  test:
+    name: Lint + tests unitaires + test de bout en bout
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "${{ env.PYTHON_VERSION }}", cache: pip, cache-dependency-path: libs/crmcommon/pyproject.toml}
+      - run: pip install -e libs/crmcommon pytest pyyaml ruff
+      - name: Lint (ruff)
+        run: ruff check libs services tests scripts
+      - name: Tests unitaires (11 services)
+        run: bash scripts/test-all.sh
+      - name: Tests de sécurité et de bout en bout
+        run: python -m pytest tests -q
+
+  # ---------------------------------------------------------------- 3. SAST
+  sast:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    permissions: {contents: read, security-events: write}
+    container: {image: semgrep/semgrep:1.99.0}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Semgrep (OWASP Top 10 + Python + règles projet)
+        run: |
+          semgrep scan --config p/python --config p/owasp-top-ten --config p/secrets --config .semgrep.yml \
+            --sarif --output semgrep.sarif --error --severity ERROR
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with: {sarif_file: semgrep.sarif, category: semgrep}
+
+  # ---------------------------------------------------------------- 4. SCA
+  sca:
+    name: SCA (dépendances vulnérables)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "${{ env.PYTHON_VERSION }}"}
+      - name: pip-audit
+        run: |
+          pip install pip-audit
+          pip-audit --strict --desc libs/crmcommon
+      - name: "Trivy (système de fichiers : dépendances + secrets)"
+        uses: aquasecurity/trivy-action@v0.36.0   # tags < 0.35 compromis en mars 2026 (CVE-2026-33634)
+        with:
+          scan-type: fs
+          scanners: vuln,secret
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+
+  # ---------------------------------------------------------------- 5. IaC
+  iac-scan:
+    name: Scan IaC (Checkov + kubeconform)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rendu des manifests (kustomize)
+        run: |
+          kubectl kustomize k8s/overlays/dev > rendered-dev.yaml
+          kubectl kustomize k8s/overlays/prod > rendered-prod.yaml
+      - name: Validation des schémas Kubernetes (kubeconform)
+        run: |
+          curl -sL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz
+          ./kubeconform -strict -summary -ignore-missing-schemas \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            rendered-dev.yaml rendered-prod.yaml k8s/observability/servicemonitors.yaml \
+            k8s/observability/otel-collector.yaml k8s/observability/prometheus-rules.yaml k8s/keda/scaledobjects.yaml
+      - name: Checkov (Kubernetes, Dockerfiles, GitHub Actions)
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: .
+          config_file: .checkov.yml
+
+  # ---------------------------------------------------------------- 6. Build, scan d'image, SBOM, signature
+  build:
+    name: Image ${{ matrix.image }}
+    needs: [secrets-scan, test, sast, sca, iac-scan]
+    runs-on: ubuntu-latest
+    permissions: {contents: read, packages: write, id-token: write, security-events: write}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [customer-service, complaint-service, ai-service, diagnostic-service, outage-service, billing-service,
+                appointment-service, notification-service, feedback-service, analytics-service, aiops-agent, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Nom d'image en minuscules (exigé par Docker, même si le compte GitHub a des majuscules)
+        run: echo "IMAGE_PREFIX=${IMAGE_PREFIX,,}" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@v3
+      - name: Build
+        run: |
+          if [ "${{ matrix.image }}" = "frontend" ]; then
+            docker build -t "$IMAGE_PREFIX-${{ matrix.image }}:${{ github.sha }}" frontend
+          else
+            docker build -f services/Dockerfile --build-arg SERVICE=${{ matrix.image }} --build-arg VERSION=${{ github.sha }} \
+              -t "$IMAGE_PREFIX-${{ matrix.image }}:${{ github.sha }}" .
+          fi
+      - name: Scan de l'image (Trivy) - bloquant si CRITICAL
+        uses: aquasecurity/trivy-action@v0.36.0   # tags < 0.35 compromis en mars 2026 (CVE-2026-33634)
+        with:
+          image-ref: ${{ env.IMAGE_PREFIX }}-${{ matrix.image }}:${{ github.sha }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore
+      - name: Rapport complet (HIGH + CRITICAL, SARIF)
+        if: always()
+        uses: aquasecurity/trivy-action@v0.36.0   # tags < 0.35 compromis en mars 2026 (CVE-2026-33634)
+        with:
+          image-ref: ${{ env.IMAGE_PREFIX }}-${{ matrix.image }}:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          format: sarif
+          output: trivy-${{ matrix.image }}.sarif
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with: {sarif_file: "trivy-${{ matrix.image }}.sarif", category: "trivy-${{ matrix.image }}"}
+      - name: SBOM CycloneDX
+        uses: aquasecurity/trivy-action@v0.36.0   # tags < 0.35 compromis en mars 2026 (CVE-2026-33634)
+        with:
+          image-ref: ${{ env.IMAGE_PREFIX }}-${{ matrix.image }}:${{ github.sha }}
+          format: cyclonedx
+          output: sbom-${{ matrix.image }}.cdx.json
+      - uses: actions/upload-artifact@v4
+        with: {name: "sbom-${{ matrix.image }}", path: "sbom-${{ matrix.image }}.cdx.json"}
+      - name: Push (branche main uniquement)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGE_PREFIX-${{ matrix.image }}:${{ github.sha }}"
+      - name: Signature keyless (Cosign + OIDC GitHub)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: sigstore/cosign-installer@v3
+      - if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "$IMAGE_PREFIX-${{ matrix.image }}:${{ github.sha }}")
+          cosign sign --yes "$DIGEST"
+          cosign attest --yes --type cyclonedx --predicate sbom-${{ matrix.image }}.cdx.json "$DIGEST"
+
+  # ---------------------------------------------------------------- 7. DAST (application démarrée)
+  dast:
+    name: Smoke test + DAST (OWASP ZAP)
+    needs: [test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Démarrage de la plateforme (Docker Compose)
+        run: |
+          docker compose up -d --build --wait --wait-timeout 420 \
+            frontend customer-service customer-app complaint-service complaint-app ai-service ai-app \
+            diagnostic-service diagnostic-app outage-service outage-app billing-service billing-app \
+            appointment-service appointment-app notification-service notification-app \
+            feedback-service feedback-app analytics-service analytics-app || (docker compose ps; docker compose logs --tail=50; exit 1)
+          for i in $(seq 1 60); do curl -fs http://localhost:8080/api/customer/health/ready && break; sleep 5; done
+      - name: Smoke test fonctionnel (scénarios 1 à 3 de la démonstration)
+        run: python3 scripts/demo.py --base-url http://localhost:8080 --auto 1 2 3
+      - name: ZAP baseline (frontend)
+        run: |
+          docker run --rm --network host -v "$PWD:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py -t http://localhost:8080 -c .zap/rules.tsv -r zap-baseline.html -I
+      - name: ZAP API scan (OpenAPI complaint-service)
+        run: |
+          docker run --rm --network host -v "$PWD:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable \
+            zap-api-scan.py -t http://localhost:8080/api/complaint/openapi.json -f openapi -r zap-api.html -I
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: zap-reports, path: "zap-*.html"}
+      - if: always()
+        run: docker compose down -v
+
+  # ---------------------------------------------------------------- 8. Déploiement (approbation manuelle)
+  deploy:
+    name: Déploiement production
+    needs: [build, dast]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: production          # règle de protection GitHub : approbation obligatoire
+    steps:
+      - uses: actions/checkout@v4
+      - name: Nom d'image en minuscules (exigé par Docker, même si le compte GitHub a des majuscules)
+        run: echo "IMAGE_PREFIX=${IMAGE_PREFIX,,}" >> "$GITHUB_ENV"
+      - uses: azure/setup-kubectl@v4
+      - name: Accès au cluster (compte de service ci-deployer, droits limités au namespace)
+        run: |
+          mkdir -p ~/.kube && echo "${{ secrets.KUBECONFIG_B64 }}" | base64 -d > ~/.kube/config
+          chmod 600 ~/.kube/config
+      - name: Vérification des signatures (Cosign)
+        uses: sigstore/cosign-installer@v3
+      - run: |
+          for img in customer-service complaint-service frontend; do
+            cosign verify "$IMAGE_PREFIX-$img:${{ github.sha }}" \
+              --certificate-identity-regexp "https://github.com/${{ github.repository }}/" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          done
+      - name: Mise à jour des tags d'image
+        working-directory: k8s/overlays/prod
+        run: |
+          for img in customer-service complaint-service ai-service diagnostic-service outage-service billing-service \
+                     appointment-service notification-service feedback-service analytics-service aiops-agent frontend; do
+            kustomize edit set image "telcocare/$img=$IMAGE_PREFIX-$img:${{ github.sha }}"   # kustomize est préinstallé sur ubuntu-latest
+          done
+      - name: Déploiement progressif (RollingUpdate maxUnavailable=0)
+        run: kubectl apply -k k8s/overlays/prod
+      - name: Vérification et rollback automatique
+        run: |
+          failed=0
+          for d in $(kubectl -n telcocare get deploy -o name); do
+            kubectl -n telcocare rollout status "$d" --timeout=300s || { failed=1; kubectl -n telcocare rollout undo "$d"; }
+          done
+          [ $failed -eq 0 ] || { echo "Déploiement échoué : rollback effectué"; exit 1; }

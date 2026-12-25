@@ -1,0 +1,23 @@
+#!/bin/sh
+# Valeurs par défaut des variables du gabarit nginx (surchargées par Docker Compose ou Kubernetes).
+export DNS_RESOLVER="${DNS_RESOLVER:-$(awk '/^nameserver/{print $2; exit}' /etc/resolv.conf)}"
+export API_HOST_SUFFIX="${API_HOST_SUFFIX:-}"
+export AUTH_ENABLED="${AUTH_ENABLED:-false}"
+export KEYCLOAK_REALM="${KEYCLOAK_REALM:-telcocare}"
+export PLATFORM_ENV="${PLATFORM_ENV:-local}"
+# Amonts (hôte:port). Vide = outil non déployé.
+export KEYCLOAK_UPSTREAM="${KEYCLOAK_UPSTREAM:-keycloak${API_HOST_SUFFIX}:8080}"
+export AUTHZ_UPSTREAM="${AUTHZ_UPSTREAM:-aiops-agent${API_HOST_SUFFIX}:8000}"
+export GRAFANA_UPSTREAM="${GRAFANA_UPSTREAM:-}"
+export PROMETHEUS_UPSTREAM="${PROMETHEUS_UPSTREAM:-}"
+export ALERTMANAGER_UPSTREAM="${ALERTMANAGER_UPSTREAM:-}"
+export KAFKAUI_UPSTREAM="${KAFKAUI_UPSTREAM:-}"
+export JAEGER_UPSTREAM="${JAEGER_UPSTREAM:-}"
+export OBS_TRACES="${OBS_TRACES:-}"
+# Chemins publiés au frontend uniquement si l'outil est configuré
+obs() { [ -n "$1" ] && echo "$2" || echo ""; }
+export OBS_GRAFANA="$(obs "$GRAFANA_UPSTREAM" /grafana)"
+export OBS_PROMETHEUS="$(obs "$PROMETHEUS_UPSTREAM" /prometheus)"
+export OBS_ALERTMANAGER="$(obs "$ALERTMANAGER_UPSTREAM" /alertmanager)"
+export OBS_KAFKA_UI="$(obs "$KAFKAUI_UPSTREAM" /kafka-ui)"
+export OBS_JAEGER="$(obs "$JAEGER_UPSTREAM" /jaeger)"

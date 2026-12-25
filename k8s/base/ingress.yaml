@@ -1,0 +1,17 @@
+# Point d'entrée HTTP unique (ingress-nginx), sans nom d'hôte : la plateforme répond sur http://localhost
+# (kind expose le port 80 du nœud control-plane). « localhost » est un contexte sécurisé pour le navigateur,
+# condition exigée par la bibliothèque Keycloak JS (sinon : HTTPS obligatoire).
+# Le frontend relaie ensuite /api, /auth (Keycloak) et /grafana, /prometheus, /alertmanager, /kafka-ui.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: telcocare
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "1m"
+    nginx.ingress.kubernetes.io/proxy-buffer-size: "32k"   # jetons Keycloak volumineux
+spec:
+  ingressClassName: nginx
+  rules:
+    - http:
+        paths:
+          - {path: /, pathType: Prefix, backend: {service: {name: frontend, port: {number: 8080}}}}

@@ -1,0 +1,169 @@
+# outage-service : ServiceAccount + RBAC minimal + Deployment (sidecar Dapr) + Service
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: outage-service
+  labels:
+    app: outage-service
+    app.kubernetes.io/name: outage-service
+    app.kubernetes.io/part-of: telcocare
+    tier: backend
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: outage-service
+  labels:
+    app: outage-service
+    app.kubernetes.io/name: outage-service
+    app.kubernetes.io/part-of: telcocare
+    tier: backend
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - secrets
+  resourceNames:
+  - crm-db-outage
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: outage-service
+  labels:
+    app: outage-service
+    app.kubernetes.io/name: outage-service
+    app.kubernetes.io/part-of: telcocare
+    tier: backend
+subjects:
+- kind: ServiceAccount
+  name: outage-service
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: outage-service
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: outage-service
+  labels: &id001
+    app: outage-service
+    app.kubernetes.io/name: outage-service
+    app.kubernetes.io/part-of: telcocare
+    tier: backend
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: outage-service
+  template:
+    metadata:
+      labels: *id001
+      annotations:
+        dapr.io/enabled: 'true'
+        dapr.io/app-id: outage
+        dapr.io/app-port: '8000'
+        dapr.io/config: crm-config
+        dapr.io/enable-metrics: 'true'
+        dapr.io/metrics-port: '9090'
+        dapr.io/log-as-json: 'true'
+        dapr.io/sidecar-cpu-request: 50m
+        dapr.io/sidecar-memory-request: 64Mi
+        dapr.io/sidecar-cpu-limit: 300m
+        dapr.io/sidecar-memory-limit: 128Mi
+        dapr.io/sidecar-seccomp-profile-type: RuntimeDefault
+    spec:
+      serviceAccountName: outage-service
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: outage-service
+        image: telcocare/outage-service:local
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: http
+          containerPort: 8000
+        envFrom:
+        - configMapRef:
+            name: crm-common
+        env:
+        - name: SERVICE_NAME
+          value: outage-service
+        - name: DB_SECRET_NAME
+          value: crm-db-outage
+        - name: OUTAGE_THRESHOLD
+          value: '5'
+        - name: OUTAGE_WINDOW_MIN
+          value: '10'
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            cpu: 300m
+            memory: 256Mi
+        startupProbe:
+          httpGet:
+            path: /health/live
+            port: http
+          periodSeconds: 5
+          failureThreshold: 30
+        readinessProbe:
+          httpGet:
+            path: /health/ready
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 3
+        livenessProbe:
+          httpGet:
+            path: /health/live
+            port: http
+          periodSeconds: 20
+          timeoutSeconds: 3
+          failureThreshold: 3
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: tmp
+        emptyDir:
+          sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: outage-service
+  labels:
+    app: outage-service
+    app.kubernetes.io/name: outage-service
+    app.kubernetes.io/part-of: telcocare
+    tier: backend
+    crm: 'true'
+spec:
+  selector:
+    app: outage-service
+  ports:
+  - name: http
+    port: 8000
+    targetPort: http

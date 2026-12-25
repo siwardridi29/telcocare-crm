@@ -1,0 +1,34 @@
+# Environnement « production » : images signées du registre, 2 réplicas, authentification Keycloak obligatoire.
+# La CI met à jour les tags avec : kustomize edit set image telcocare/<service>=ghcr.io/<org>/telcocare-<service>:<sha>
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - pdb.yaml
+images:
+  - {name: telcocare/customer-service, newName: ghcr.io/CHANGE_ME/telcocare-customer-service, newTag: latest}
+  - {name: telcocare/complaint-service, newName: ghcr.io/CHANGE_ME/telcocare-complaint-service, newTag: latest}
+  - {name: telcocare/ai-service, newName: ghcr.io/CHANGE_ME/telcocare-ai-service, newTag: latest}
+  - {name: telcocare/diagnostic-service, newName: ghcr.io/CHANGE_ME/telcocare-diagnostic-service, newTag: latest}
+  - {name: telcocare/outage-service, newName: ghcr.io/CHANGE_ME/telcocare-outage-service, newTag: latest}
+  - {name: telcocare/billing-service, newName: ghcr.io/CHANGE_ME/telcocare-billing-service, newTag: latest}
+  - {name: telcocare/appointment-service, newName: ghcr.io/CHANGE_ME/telcocare-appointment-service, newTag: latest}
+  - {name: telcocare/notification-service, newName: ghcr.io/CHANGE_ME/telcocare-notification-service, newTag: latest}
+  - {name: telcocare/feedback-service, newName: ghcr.io/CHANGE_ME/telcocare-feedback-service, newTag: latest}
+  - {name: telcocare/analytics-service, newName: ghcr.io/CHANGE_ME/telcocare-analytics-service, newTag: latest}
+  - {name: telcocare/aiops-agent, newName: ghcr.io/CHANGE_ME/telcocare-aiops-agent, newTag: latest}
+  - {name: telcocare/frontend, newName: ghcr.io/CHANGE_ME/telcocare-frontend, newTag: latest}
+patches:
+  - target: {kind: ConfigMap, name: crm-common}
+    patch: |
+      - {op: replace, path: /data/ENVIRONMENT, value: production}
+      - {op: replace, path: /data/AUTH_ENABLED, value: "true"}
+  - target: {kind: Deployment, labelSelector: "tier=backend"}
+    patch: |
+      - {op: replace, path: /spec/replicas, value: 2}
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Always
+  - target: {kind: Deployment, name: frontend}
+    patch: |
+      - {op: replace, path: /spec/replicas, value: 2}

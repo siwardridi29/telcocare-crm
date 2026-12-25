@@ -1,0 +1,157 @@
+# =============================================================================
+# Frontend TelcoCare = point d'entrée unique de la plateforme
+#   /            application (espaces client, agent et administrateur)
+#   /api/<svc>/  microservices (les routes /internal ne sont jamais exposées)
+#   /auth/       Keycloak (connexion OIDC)
+#   /grafana/ /prometheus/ /alertmanager/ /kafka-ui/ /jaeger/
+#                outils d'observabilité, protégés par une passerelle d'autorisation :
+#                nginx demande à l'agent AIOps si le jeton (cookie tc_at) porte le rôle admin.
+# Les variables ${...} sont remplacées au démarrage (envsubst de l'image nginx).
+# =============================================================================
+map $api_svc $api_host {
+    aiops   aiops-agent${API_HOST_SUFFIX};
+    default ${api_svc}-service${API_HOST_SUFFIX};
+}
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ""      close;
+}
+
+limit_req_zone $binary_remote_addr zone=api_limit:10m rate=30r/s;
+limit_req_zone $binary_remote_addr zone=register_limit:1m rate=20r/m;   # inscriptions : route publique
+
+server {
+    listen 8080;
+    server_name _;
+    root /usr/share/nginx/html;
+    server_tokens off;
+    large_client_header_buffers 4 32k;
+    proxy_buffer_size 32k;
+    proxy_buffers 8 32k;
+
+    # Résolution DNS paresseuse : nginx démarre même si un service n'est pas encore prêt
+    resolver ${DNS_RESOLVER} valid=10s ipv6=off;
+
+    # En-têtes de sécurité de l'application (OWASP)
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'" always;
+
+    location = /healthz { access_log off; return 200 "ok"; }
+
+    location = /config.js {
+        default_type application/javascript;
+        add_header Cache-Control "no-store";
+        return 200 'window.TELCOCARE={authEnabled:"${AUTH_ENABLED}"==="true",realm:"${KEYCLOAK_REALM}",clientId:"telcocare-frontend",keycloakPath:"/auth",env:"${PLATFORM_ENV}",obs:{grafana:"${OBS_GRAFANA}",prometheus:"${OBS_PROMETHEUS}",alertmanager:"${OBS_ALERTMANAGER}",kafkaUi:"${OBS_KAFKA_UI}",jaeger:"${OBS_JAEGER}",traces:"${OBS_TRACES}"}};';
+    }
+
+    # ---------------------------------------------------------------- API des microservices
+    location ~ ^/api/[^/]+/internal { return 403; }
+    location ~ ^/api/[^/]+/(metrics|dapr|events) { return 403; }
+
+    # Inscription d'un client : seule route publique en écriture, donc fortement limitée
+    location = /api/customer/register {
+        limit_except POST { deny all; }
+        limit_req zone=register_limit burst=10 nodelay;
+        limit_req_status 429;
+        client_max_body_size 8k;
+        set $api_svc customer;
+        proxy_pass http://$api_host:8000/register;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Cookie "";
+        proxy_read_timeout 30s;
+    }
+
+    location ~ ^/api/(customer|complaint|ai|diagnostic|outage|billing|appointment|notification|feedback|analytics|aiops)/(.*)$ {
+        limit_req zone=api_limit burst=60 nodelay;
+        set $api_svc $1;
+        set $api_path $2;
+        proxy_pass http://$api_host:8000/$api_path$is_args$args;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Prefix /api/$api_svc;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header Cookie "";          # le cookie de session n'est pas transmis aux API
+        proxy_read_timeout 15s;
+    }
+
+    # ---------------------------------------------------------------- Keycloak (connexion)
+    location /auth/ {
+        set $kc_up "${KEYCLOAK_UPSTREAM}";
+        proxy_pass http://$kc_up;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        add_header X-Content-Type-Options "nosniff" always;
+    }
+
+    # ---------------------------------------------------------------- Passerelle d'autorisation
+    location = /_authz {
+        internal;
+        set $authz_up "${AUTHZ_UPSTREAM}";
+        proxy_pass http://$authz_up/authz/observability;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Cookie $http_cookie;
+        proxy_set_header Authorization $http_authorization;
+    }
+    location @obs_denied {
+        default_type text/html;
+        add_header Cache-Control "no-store" always;
+        return 403 '<!doctype html><meta charset="utf-8"><body style="font:15px system-ui;display:grid;place-items:center;height:90vh;color:#334155;background:#f4f6fa"><div style="text-align:center"><h2 style="color:#0f172a">Accès refusé</h2><p>Les outils d\'observabilité sont réservés au rôle <b>Administrateur</b>.</p><a href="/">Retour à TelcoCare</a></div></body>';
+    }
+
+    # ---------------------------------------------------------------- Outils d'observabilité (protégés)
+    location /grafana/ {
+        auth_request /_authz;
+        error_page 401 403 = @obs_denied;
+        set $grafana_up "${GRAFANA_UPSTREAM}";
+        rewrite ^/grafana/(.*)$ /$1 break;   # l'outil connaît son sous-chemin public (root_url / external-url)
+        proxy_pass http://$grafana_up;
+        proxy_set_header Host $http_host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_http_version 1.1;
+        add_header X-Content-Type-Options "nosniff" always;
+    }
+    location /prometheus/ {
+        auth_request /_authz;
+        error_page 401 403 = @obs_denied;
+        set $prom_up "${PROMETHEUS_UPSTREAM}";
+        rewrite ^/prometheus/(.*)$ /$1 break;   # l'outil connaît son sous-chemin public (root_url / external-url)
+        proxy_pass http://$prom_up;
+        add_header X-Content-Type-Options "nosniff" always;
+    }
+    location /alertmanager/ {
+        auth_request /_authz;
+        error_page 401 403 = @obs_denied;
+        set $am_up "${ALERTMANAGER_UPSTREAM}";
+        rewrite ^/alertmanager/(.*)$ /$1 break;   # l'outil connaît son sous-chemin public (root_url / external-url)
+        proxy_pass http://$am_up;
+        add_header X-Content-Type-Options "nosniff" always;
+    }
+    location /kafka-ui/ {
+        auth_request /_authz;
+        error_page 401 403 = @obs_denied;
+        set $kui_up "${KAFKAUI_UPSTREAM}";
+        proxy_pass http://$kui_up; proxy_hide_header X-Frame-Options; add_header X-Frame-Options "SAMEORIGIN" always;
+        proxy_set_header Host $http_host;
+        add_header X-Content-Type-Options "nosniff" always;
+    }
+    location /jaeger/ {
+        auth_request /_authz;
+        error_page 401 403 = @obs_denied;
+        set $jaeger_up "${JAEGER_UPSTREAM}";
+        proxy_pass http://$jaeger_up;
+        add_header X-Content-Type-Options "nosniff" always;
+    }
+
+    # ---------------------------------------------------------------- Application
+    location /vendor/ { expires 7d; }
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

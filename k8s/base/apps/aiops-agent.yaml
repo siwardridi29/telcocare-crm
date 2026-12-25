@@ -1,0 +1,192 @@
+# aiops-agent : ServiceAccount + RBAC minimal + Deployment (sidecar Dapr) + Service
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aiops-agent
+  labels:
+    app: aiops-agent
+    app.kubernetes.io/name: aiops-agent
+    app.kubernetes.io/part-of: telcocare
+    tier: backend
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aiops-agent
+  labels:
+    app: aiops-agent
+    app.kubernetes.io/name: aiops-agent
+    app.kubernetes.io/part-of: telcocare
+    tier: backend
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - secrets
+  resourceNames:
+  - crm-db-aiops
+  verbs:
+  - get
+- apiGroups:
+  - ''
+  resources:
+  - pods
+  verbs:
+  - get
+  - list
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aiops-agent
+  labels:
+    app: aiops-agent
+    app.kubernetes.io/name: aiops-agent
+    app.kubernetes.io/part-of: telcocare
+    tier: backend
+subjects:
+- kind: ServiceAccount
+  name: aiops-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aiops-agent
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aiops-agent
+  labels: &id001
+    app: aiops-agent
+    app.kubernetes.io/name: aiops-agent
+    app.kubernetes.io/part-of: telcocare
+    tier: backend
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: aiops-agent
+  template:
+    metadata:
+      labels: *id001
+      annotations:
+        dapr.io/enabled: 'true'
+        dapr.io/app-id: aiops
+        dapr.io/app-port: '8000'
+        dapr.io/config: crm-config
+        dapr.io/enable-metrics: 'true'
+        dapr.io/metrics-port: '9090'
+        dapr.io/log-as-json: 'true'
+        dapr.io/sidecar-cpu-request: 50m
+        dapr.io/sidecar-memory-request: 64Mi
+        dapr.io/sidecar-cpu-limit: 300m
+        dapr.io/sidecar-memory-limit: 128Mi
+        dapr.io/sidecar-seccomp-profile-type: RuntimeDefault
+    spec:
+      serviceAccountName: aiops-agent
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: aiops-agent
+        image: telcocare/aiops-agent:local
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: http
+          containerPort: 8000
+        envFrom:
+        - configMapRef:
+            name: crm-common
+        env:
+        - name: SERVICE_NAME
+          value: aiops-agent
+        - name: DB_SECRET_NAME
+          value: crm-db-aiops
+        - name: PROMETHEUS_URL
+          value: http://monitoring-kube-prometheus-prometheus.monitoring:9090
+        - name: LOKI_URL
+          value: http://loki.monitoring:3100
+        - name: TARGET_NAMESPACE
+          value: telcocare
+        - name: OBSERVABILITY_ROLES
+          value: admin
+        - name: ALERT_WEBHOOK_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: crm-aiops-webhook
+              key: token
+        - name: LLM_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: crm-llm
+              key: api_key
+              optional: true
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            cpu: 300m
+            memory: 256Mi
+        startupProbe:
+          httpGet:
+            path: /health/live
+            port: http
+          periodSeconds: 5
+          failureThreshold: 30
+        readinessProbe:
+          httpGet:
+            path: /health/ready
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 3
+        livenessProbe:
+          httpGet:
+            path: /health/live
+            port: http
+          periodSeconds: 20
+          timeoutSeconds: 3
+          failureThreshold: 3
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: tmp
+        emptyDir:
+          sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aiops-agent
+  labels:
+    app: aiops-agent
+    app.kubernetes.io/name: aiops-agent
+    app.kubernetes.io/part-of: telcocare
+    tier: backend
+    crm: 'true'
+spec:
+  selector:
+    app: aiops-agent
+  ports:
+  - name: http
+    port: 8000
+    targetPort: http

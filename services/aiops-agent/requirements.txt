@@ -1,0 +1,2 @@
+# Dépendances spécifiques au service (le socle crmcommon est installé séparément)
+pyyaml==6.0.3

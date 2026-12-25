@@ -1,0 +1,31 @@
+# Découverte automatique des cibles de scraping par le Prometheus Operator
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: telcocare-services
+  namespace: telcocare
+  labels: {release: monitoring}
+spec:
+  selector:
+    matchLabels: {crm: "true"}
+  targetLabels: [crm]          # copie le label « crm » du Service sur les séries (utilisé par les alertes)
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+---
+# Métriques des sidecars Dapr (latence des invocations, pub/sub, mTLS)
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: dapr-sidecars
+  namespace: telcocare
+  labels: {release: monitoring}
+spec:
+  selector:
+    matchExpressions:
+      - {key: tier, operator: In, values: [backend]}
+  podMetricsEndpoints:
+    - port: dapr-metrics
+      path: /
+      interval: 30s

@@ -1,0 +1,18 @@
+# Checkov : analyse des manifests Kubernetes, Dockerfiles et workflows.
+# Chaque exception est justifiée ; toute nouvelle exception doit être revue en équipe.
+framework: [kubernetes, dockerfile, github_actions]
+directory: [k8s/base, k8s/overlays, k8s/observability, services, frontend, .github]
+skip-check:
+  - CKV_K8S_43   # images référencées par tag : le digest est vérifié par Cosign au déploiement
+  - CKV_K8S_35   # secrets en variables d'env : uniquement des secretKeyRef ciblés (pas de valeur en clair)
+  - CKV_K8S_21   # namespace par défaut : injecté par kustomize (namespace: telcocare)
+  - CKV_K8S_15   # imagePullPolicy IfNotPresent en dev (kind), Always en prod via l'overlay
+  - CKV_K8S_38   # automountServiceAccountToken : requis par le sidecar Dapr (store de secrets Kubernetes)
+  - CKV_K8S_40   # UID élevé : nos images utilisent 10001 ; les images tierces gardent leur UID officiel
+  - CKV2_K8S_6   # NetworkPolicy par pod : couverte par default-deny-ingress + règles par tier
+  - CKV_DOCKER_2 # HEALTHCHECK : présent ; faux positif sur l'étape de build multi-stage
+soft-fail-on:
+  - CKV_K8S_22   # readOnlyRootFilesystem sur les images tierces (Kafka, PostgreSQL, Keycloak)
+  - CKV_K8S_37   # capabilities des images tierces
+compact: true
+quiet: true

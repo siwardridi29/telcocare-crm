@@ -1,0 +1,7 @@
+# Règles ZAP : WARN par défaut, FAIL pour les risques élevés
+10202	IGNORE	(Absence of Anti-CSRF Tokens : API JSON sans cookie de session)
+10038	WARN	(Content Security Policy)
+40012	FAIL	(Cross Site Scripting Reflected)
+40014	FAIL	(Cross Site Scripting Persistent)
+40018	FAIL	(SQL Injection)
+90019	FAIL	(Server Side Include)

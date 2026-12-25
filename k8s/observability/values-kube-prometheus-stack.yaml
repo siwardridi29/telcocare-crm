@@ -1,0 +1,96 @@
+# helm upgrade --install monitoring prometheus-community/kube-prometheus-stack -n monitoring -f ce-fichier
+prometheus:
+  prometheusSpec:
+    # Découvre les ServiceMonitor / PodMonitor / PrometheusRule de tous les namespaces
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    retention: 3d
+    # Interface servie par le frontend sous /prometheus (nginx retire le préfixe ; routePrefix reste « / »)
+    externalUrl: http://localhost/prometheus
+    resources:
+      requests: {cpu: 100m, memory: 512Mi}
+      limits: {memory: 1Gi}
+
+alertmanager:
+  alertmanagerSpec:
+    secrets: [aiops-webhook]       # monté dans /etc/alertmanager/secrets/aiops-webhook/token
+    externalUrl: http://localhost/alertmanager
+  config:
+    global:
+      resolve_timeout: 5m
+    route:
+      receiver: aiops-agent
+      group_by: [alertname, service, crm_service]
+      group_wait: 10s
+      group_interval: 1m
+      repeat_interval: 1h
+      routes:
+        - receiver: "null"
+          matchers: ['alertname =~ "Watchdog|InfoInhibitor"']
+    receivers:
+      - name: "null"
+      - name: aiops-agent
+        webhook_configs:
+          - url: http://aiops-agent.telcocare:8000/alerts
+            send_resolved: true
+            http_config:
+              authorization:
+                type: Bearer
+                credentials_file: /etc/alertmanager/secrets/aiops-webhook/token
+
+grafana:
+  adminPassword: admin            # à changer (ou admin.existingSecret)
+  # Grafana est servi par le frontend sous /grafana, derrière la passerelle d'autorisation (rôles ops/admin) :
+  # accès anonyme en lecture, intégrable en iframe dans la console d'exploitation.
+  ingress:
+    enabled: false
+  grafana.ini:
+    server:
+      root_url: "%(protocol)s://%(domain)s/grafana/"
+      serve_from_sub_path: false
+    security:
+      allow_embedding: true
+    auth.anonymous:
+      enabled: true
+      org_role: Viewer
+    users:
+      viewers_can_edit: true      # permet l'onglet Explore (logs, traces) en lecture
+
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      searchNamespace: ALL
+      folderAnnotation: grafana_folder
+      provider: {foldersFromFilesStructure: true}
+  additionalDataSources:
+    - name: Loki
+      uid: loki
+      type: loki
+      url: http://loki.monitoring:3100
+      jsonData:
+        derivedFields:
+          - name: trace_id
+            matcherRegex: '"trace_id": "(\w+)"'
+            datasourceUid: tempo
+            url: "$${__value.raw}"
+    - name: Tempo
+      uid: tempo
+      type: tempo
+      url: http://tempo.monitoring:3100
+      jsonData:
+        tracesToLogsV2:
+          datasourceUid: loki
+          filterByTraceID: true
+        serviceMap:
+          datasourceUid: prometheus
+
+kube-state-metrics:
+  metricLabelsAllowlist: ["pods=[app,tier]"]
+
+# Sur kind, ces composants du plan de contrôle ne sont pas exposés
+kubeEtcd: {enabled: false}
+kubeControllerManager: {enabled: false}
+kubeScheduler: {enabled: false}
+kubeProxy: {enabled: false}

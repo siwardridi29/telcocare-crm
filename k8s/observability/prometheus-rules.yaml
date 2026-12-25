@@ -1,0 +1,94 @@
+# Généré depuis observability/prometheus/alerts.yml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: telcocare-alerts
+  namespace: telcocare
+  labels:
+    release: monitoring
+spec:
+  groups:
+  - name: telcocare-technique
+    rules:
+    - alert: CrmServiceDown
+      expr: up{crm="true"} == 0
+      for: 1m
+      labels:
+        severity: critical
+        team: ops
+      annotations:
+        summary: '{{ $labels.service }} ne répond plus au scraping Prometheus'
+        runbook: ServiceDown
+    - alert: CrmServiceStopped
+      expr: label_replace(kube_deployment_status_replicas_available{namespace="telcocare", deployment=~".+-service|aiops-agent"} == 0, "crm_service", "$1", "deployment", "(.+)")
+      for: 30s
+      labels:
+        severity: critical
+        team: ops
+      annotations:
+        summary: '{{ $labels.deployment }} n''a plus aucun pod disponible'
+        runbook: ServiceDown
+    - alert: CrmPodCrashLooping
+      expr: increase(kube_pod_container_status_restarts_total{namespace="telcocare"}[15m]) > 3
+      for: 1m
+      labels:
+        severity: critical
+        team: ops
+      annotations:
+        summary: '{{ $labels.container }} redémarre en boucle'
+        runbook: ServiceDown
+    - alert: CrmHighErrorRate
+      expr: sum by (crm_service) (rate(crm_http_requests_total{status=~"5.."}[5m])) / sum by (crm_service) (rate(crm_http_requests_total[5m])) > 0.05
+      for: 2m
+      labels:
+        severity: high
+        team: ops
+      annotations:
+        summary: '{{ $labels.crm_service }} : plus de 5 % d''erreurs 5xx'
+        runbook: HighErrorRate
+    - alert: CrmHighLatencyP95
+      expr: histogram_quantile(0.95, sum by (le, crm_service) (rate(crm_http_request_duration_seconds_bucket[5m]))) > 1
+      for: 5m
+      labels:
+        severity: warning
+        team: ops
+      annotations:
+        summary: '{{ $labels.crm_service }} : latence p95 supérieure à 1 s'
+        runbook: HighLatency
+    - alert: CrmEventConsumerErrors
+      expr: sum by (crm_service) (rate(crm_events_consumed_total{status="error"}[5m])) > 0.05
+      for: 2m
+      labels:
+        severity: high
+        team: ops
+      annotations:
+        summary: '{{ $labels.crm_service }} échoue à traiter des événements Kafka'
+        runbook: EventConsumerErrors
+  - name: telcocare-metier
+    rules:
+    - alert: CrmComplaintSpike
+      expr: sum(rate(crm_complaints_submitted_total[5m])) * 60 > 20
+      for: 2m
+      labels:
+        severity: warning
+        team: supervision
+        crm_service: complaint-service
+      annotations:
+        summary: 'Pic de réclamations : plus de 20 par minute'
+        runbook: ComplaintSpike
+    - alert: CrmSlaBreaches
+      expr: increase(crm_complaints_escalated_total[1h]) > 5
+      for: 0m
+      labels:
+        severity: warning
+        team: supervision
+      annotations:
+        summary: Plus de 5 réclamations hors délai (SLA) sur la dernière heure
+    - alert: CrmActiveOutage
+      expr: sum by (zone) (crm_active_outages) > 0
+      for: 0m
+      labels:
+        severity: info
+        team: supervision
+      annotations:
+        summary: Panne de zone active à {{ $labels.zone }}
