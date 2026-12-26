@@ -16,3 +16,5 @@ soft-fail-on:
   - CKV_K8S_37   # capabilities des images tierces
 compact: true
 quiet: true
+skip-path:
+  - rendered-prod.yaml   # tag ajouté au déploiement

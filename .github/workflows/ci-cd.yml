@@ -80,7 +80,7 @@ jobs:
       - name: pip-audit
         run: |
           pip install pip-audit
-          pip-audit --strict --desc libs/crmcommon
+          pip-audit --strict --desc on libs/crmcommon
       - name: "Trivy (système de fichiers : dépendances + secrets)"
         uses: aquasecurity/trivy-action@v0.36.0   # tags < 0.35 compromis en mars 2026 (CVE-2026-33634)
         with:
@@ -196,6 +196,8 @@ jobs:
           for i in $(seq 1 60); do curl -fs http://localhost:8080/api/customer/health/ready && break; sleep 5; done
       - name: Smoke test fonctionnel (scénarios 1 à 3 de la démonstration)
         run: python3 scripts/demo.py --base-url http://localhost:8080 --auto 1 2 3
+      - name: Autoriser ZAP à écrire son rapport
+        run: chmod a+w .
       - name: ZAP baseline (frontend)
         run: |
           docker run --rm --network host -v "$PWD:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable \
