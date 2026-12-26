@@ -122,6 +122,7 @@ jobs:
     permissions: {contents: read, packages: write, id-token: write, security-events: write}
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
         image: [customer-service, complaint-service, ai-service, diagnostic-service, outage-service, billing-service,
                 appointment-service, notification-service, feedback-service, analytics-service, aiops-agent, frontend]
@@ -169,7 +170,7 @@ jobs:
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker push "$IMAGE_PREFIX-${{ matrix.image }}:${{ github.sha }}"
+          for i in 1 2 3 4 5; do docker push "$IMAGE_PREFIX-${{ matrix.image }}:${{ github.sha }}" && exit 0; sleep 20; done; exit 1
       - name: Signature keyless (Cosign + OIDC GitHub)
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         uses: sigstore/cosign-installer@v3
