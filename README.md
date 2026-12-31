@@ -12,8 +12,7 @@ envoie les autres à un agent et détecte les pannes de quartier à partir des r
 | **Objectif** | Résoudre vite, prévenir avant l'appel, et garder une plateforme qui résiste aux pannes |
 | **Solution** | 11 microservices reliés par Kafka et Dapr, sur Kubernetes, avec 3 espaces : client, agent, administrateur |
 
-**À lire en premier** : [SOUTENANCE.md](SOUTENANCE.md) (défendre le projet, 5 scénarios, questions du prof) et
-[GUIDE.md](GUIDE.md) (installer et utiliser).
+
 
 ![Espace client](docs/img/espace-client.png)
 
