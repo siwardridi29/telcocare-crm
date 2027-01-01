@@ -8,7 +8,7 @@ version = "1.0.0"
 description = "Socle commun des microservices TelcoCare CRM (Dapr, OpenTelemetry, Prometheus, sécurité, base de données)"
 requires-python = ">=3.11"
 dependencies = [
-  "fastapi==0.168.4",
+  "fastapi==0.170.2",
   "uvicorn[standard]==0.54.0",
   "sqlalchemy==2.1.10",
   "psycopg[binary]==3.3.11",
