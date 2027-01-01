@@ -3,7 +3,7 @@
 #   docker build -f services/Dockerfile --build-arg SERVICE=complaint-service -t telcocare/complaint-service .
 
 # ---------- Étape 1 : construction des wheels ----------
-FROM python:3.12-slim AS build
+FROM python:3.15-slim AS build
 ARG SERVICE
 WORKDIR /build
 COPY libs/crmcommon ./crmcommon
@@ -12,7 +12,7 @@ RUN pip install --no-cache-dir --upgrade pip \
  && pip wheel --no-cache-dir --wheel-dir /wheels ./crmcommon -r requirements.txt
 
 # ---------- Étape 2 : image d'exécution minimale ----------
-FROM python:3.12-slim
+FROM python:3.15-slim
 ARG SERVICE
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="telcocare-${SERVICE}" \
